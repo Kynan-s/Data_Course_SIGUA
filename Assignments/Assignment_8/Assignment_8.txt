@@ -1,0 +1,17 @@
+Assignment 8
+
+cat > assignment_8_answers.txt << 'EOF'
+Assignment 8 - Kynan Sigua
+
+1. None of my predictions were negative and none of them were higher than the actual data. However, the predictions for Light = 30 and 40 are questionable because the experiment only tested light from 0 to 20. A linear model would assume that the growth keeps increasing in a straight line forever, but in real life mushrooms would probably plateau or drop. So those predictions that go beyond the data aren't reliable, even though the numbers look normal.
+
+2. Yes. In my Nitrogen vs. GrowthRate plot, the smooth line curved instead of following a straight line. So a straight-line model wouldn't fully capture that relationship. Non-linear relationships can be handled by transforming variables (by taking the log) and adding polynomial terms. Resource: https://www.sthda.com/english/articles/40-regression-analysis/162-nonlinear-regression-essentials-in-r-polynomial-and-spline-regression-models
+
+
+
+3. The response grows exponentially as the predictor increases, so I log-transformed the response to make the relationship linear:
+
+nl <- read_csv("non_linear_relationship.csv")
+modA <- lm(log(response) ~ predictor, data = nl)
+summary(modA)
+EOF
