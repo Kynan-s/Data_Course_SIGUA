@@ -1,0 +1,387 @@
+---
+title: "What predicts county diabetes rates in the United States?"
+author: "Kynan Sigua · BIOL 3100"
+date: "`r format(Sys.Date(), '%B %d, %Y')`"
+output:
+  html_document:
+    toc: true
+    toc_float: true
+    number_sections: true
+    theme: flatly
+    code_folding: hide
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, message = FALSE, warning = FALSE,
+                      fig.width = 8, fig.height = 5, fig.align = "center")
+
+library(tidyverse)
+library(easystats)
+```
+
+```{r load-data}
+## read the cleaned data (made by 01_clean_data.R)
+df_places = read.csv('cleaned_places.csv')
+
+## keep counties with all measures and at least 1,000 adults
+df = df_places %>%
+  filter(has_core == TRUE, small_county == FALSE)
+
+## Utah counties only
+df_utah = df %>%
+  filter(utah == TRUE)
+
+## nicer names for the six risk factors (used in the graphs)
+df_labels = data.frame(
+  name = c('obesity_adj', 'inactivity_adj', 'high_bp_adj',
+           'smoking_adj', 'uninsured_adj', 'checkup_adj'),
+  label = c('Obesity', 'Physical inactivity', 'High blood pressure',
+            'Smoking', 'Uninsured (18-64)', 'Routine checkup')
+)
+```
+
+# The question
+
+**Which county-level factors best explain differences in adult diabetes rates across the
+United States, and how do Utah counties compare?**
+
+`r round(sum(df_places$diabetes_adults, na.rm = TRUE) / 1e6, 1)` million US adults are affected by
+diabetes in this dataset. If we know which risk factors track along with diabetes, we can better help
+people with prevention programs where it matters most.
+
+I chose this question because this is something that runs in my family. Diabetes is common and
+often preventable, so I wanted to dive into it and see what factors are usually linked to it. We
+always hear that things like obesity and physical inactivity cause it, but how much do they
+contribute? Are there more factors that play a part? Using this data, we can use these factors to
+explain the differences between counties. I also wanted to see how Utah counties compared to the
+rest of the country. I think that counties with higher obesity and physical inactivity will have
+higher diabetes rates. I also think Utah counties will have lower rates than most of the US. This is
+because Utah counties have younger, more active people.
+
+# The data
+
+**Source:** CDC PLACES: Local Data for Better Health, County Data, 2025 release
+(data.gov).
+
+I got this dataset from the CDC. They ran a phone survey called BRFSS (Behavioral Risk Factor
+Surveillance System) and combined it with census population counts to estimate each county's
+percentage.
+
+```{r data-overview}
+df_overview = data.frame(
+  item = c('Counties in raw file',
+           'Missing measures (KY, PA)',
+           'Small counties (< 1,000 adults) left out',
+           'Counties used in analysis',
+           'Utah counties used',
+           'Measures kept (crude + age-adjusted each)'),
+  count = c(nrow(df_places),
+            sum(df_places$has_core == FALSE),
+            sum(df_places$has_core & df_places$small_county),
+            nrow(df),
+            nrow(df_utah),
+            7)
+)
+
+knitr::kable(df_overview, col.names = c('', ''))
+```
+
+Each measure comes in two versions:
+
+- **Crude prevalence**: this is the actual percentage of adults in the county.
+- **Age-adjusted prevalence**: this is the percentage the county *would* have if its age
+  structure matched the US standard population.
+
+These two versions matter because diabetes rises with age. So I am going to use the age-adjusted
+rate to compare counties fairly. Otherwise, younger counties (like Utah County) are going to look
+healthier just because of their younger demographic.
+
+**Cleaning** (`01_clean_data.R`): When cleaning the data, I ended up keeping 7 measures, cleaning up
+the column names, converting the population text into numbers, separating longitude and latitude,
+and flagging any counties that had missing data or very small populations.
+
+# Exploring the data
+
+## How diabetes is distributed
+
+```{r dist-diabetes, fig.height=4.5}
+df %>%
+  pivot_longer(cols = c(diabetes_crude, diabetes_adj),
+               names_to = 'type',
+               values_to = 'percent') %>%
+  mutate(type = case_when(type == 'diabetes_crude' ~ 'Crude',
+                          type == 'diabetes_adj' ~ 'Age-adjusted')) %>%
+  ggplot(aes(x = percent, fill = type)) +
+  geom_histogram(binwidth = 0.5, color = 'white') +
+  facet_wrap(~ type) +
+  scale_fill_manual(values = c('Crude' = 'grey60', 'Age-adjusted' = 'steelblue')) +
+  labs(title = 'County diabetes rates are roughly bell-shaped with a long right tail',
+       x = 'Adults with diabetes (%)',
+       y = 'Number of counties') +
+  theme_minimal() +
+  theme(legend.position = 'none')
+```
+
+```{r summary-table}
+df %>%
+  pivot_longer(cols = c(diabetes_crude, diabetes_adj),
+               names_to = 'type',
+               values_to = 'percent') %>%
+  mutate(type = case_when(type == 'diabetes_crude' ~ 'Crude',
+                          type == 'diabetes_adj' ~ 'Age-adjusted')) %>%
+  group_by(type) %>%
+  summarise(mean = round(mean(percent), 1),
+            sd = round(sd(percent), 1),
+            min = min(percent),
+            median = median(percent),
+            max = max(percent)) %>%
+  knitr::kable(caption = paste('Diabetes prevalence (%), n =', nrow(df), 'counties'))
+```
+
+Both diabetes rates have a bell shape with a long right tail. This means that a few counties have
+much higher rates than the rest. The crude rate averages `r round(mean(df$diabetes_crude), 1)`% and
+its range is `r min(df$diabetes_crude)`% to `r max(df$diabetes_crude)`%. The age-adjusted rate is
+lower at `r round(mean(df$diabetes_adj), 1)`% and doesn't have as big of a spread. It has an SD of
+`r round(sd(df$diabetes_adj), 1)` compared to crude's `r round(sd(df$diabetes_crude), 1)`. This is
+because some of the difference between counties comes from counties with an older demographic.
+
+## Risk factors
+
+```{r dist-predictors, fig.height=6}
+df %>%
+  select(fips, ends_with('_adj'), -diabetes_adj) %>%
+  pivot_longer(-fips) %>%
+  full_join(df_labels) %>%
+  ggplot(aes(x = value)) +
+  geom_histogram(bins = 40, fill = 'steelblue', color = 'white') +
+  facet_wrap(~ label, scales = 'free') +
+  labs(title = 'Distributions of the six risk factors (age-adjusted %)',
+       x = '% of adults',
+       y = 'Counties') +
+  theme_minimal()
+```
+
+# Which factors are associated with diabetes?
+
+## One factor at a time
+
+```{r correlations, fig.height=4.5}
+## correlation between diabetes and each risk factor (easystats)
+df_cor = df %>%
+  select(diabetes_adj, obesity_adj, inactivity_adj, high_bp_adj,
+         smoking_adj, uninsured_adj, checkup_adj) %>%
+  correlation() %>%
+  as.data.frame() %>%
+  filter(Parameter1 == 'diabetes_adj') %>%
+  mutate(name = Parameter2) %>%
+  full_join(df_labels)
+
+df_cor %>%
+  ggplot(aes(x = r, y = label)) +
+  geom_vline(xintercept = 0, color = 'grey60') +
+  geom_errorbar(aes(xmin = CI_low, xmax = CI_high), width = 0.2) +
+  geom_point(size = 3, color = 'steelblue') +
+  labs(title = 'Inactivity and blood pressure track diabetes most closely',
+       subtitle = 'Pearson correlation with age-adjusted diabetes, 95% CI',
+       x = 'Correlation (r)',
+       y = NULL) +
+  theme_minimal()
+```
+
+## All factors together: multiple regression
+
+```{r models}
+## linear models (lm), each one adds more risk factors
+mod1 = lm(diabetes_adj ~ obesity_adj, data = df)
+mod2 = lm(diabetes_adj ~ obesity_adj + inactivity_adj, data = df)
+mod3 = lm(diabetes_adj ~ obesity_adj + inactivity_adj + high_bp_adj +
+            smoking_adj + uninsured_adj + checkup_adj, data = df)
+mod4 = lm(diabetes_adj ~ obesity_adj + inactivity_adj + high_bp_adj +
+            smoking_adj + uninsured_adj + checkup_adj + utah, data = df)
+
+## compare the models (easystats)
+compare_performance(mod1, mod2, mod3, mod4) %>%
+  as.data.frame() %>%
+  mutate(Name = c('Obesity only', 'Obesity + inactivity',
+                  'All six factors', 'All six + Utah')) %>%
+  select(Name, R2, AIC, RMSE) %>%
+  knitr::kable(digits = 3, caption = 'Model comparison (outcome: age-adjusted diabetes %)')
+```
+
+```{r coef-plot, fig.height=4.5}
+## coefficients for the full model (easystats)
+df_coef = parameters(mod3) %>%
+  as.data.frame() %>%
+  filter(Parameter != '(Intercept)') %>%
+  mutate(name = Parameter) %>%
+  full_join(df_labels)
+
+df_coef %>%
+  ggplot(aes(x = Coefficient, y = label)) +
+  geom_vline(xintercept = 0, color = 'grey60') +
+  geom_errorbar(aes(xmin = CI_low, xmax = CI_high), width = 0.2) +
+  geom_point(size = 3, color = 'steelblue') +
+  labs(title = 'After accounting for the other factors, obesity adds little',
+       subtitle = 'Change in diabetes % for a 1-point rise in each factor (95% CI)',
+       x = 'Coefficient',
+       y = NULL) +
+  theme_minimal()
+```
+
+```{r section4-numbers, include=FALSE}
+## numbers used in the text below
+coefs = coef(mod3)
+p_values = summary(mod3)$coefficients[, 4]
+r2_mod1 = r2(mod1)$R2
+r2_mod3 = r2(mod3)$R2
+
+r_bp = round(cor(df$high_bp_adj, df$diabetes_adj), 2)
+r_inactive = round(cor(df$inactivity_adj, df$diabetes_adj), 2)
+r_ob_in = round(cor(df$obesity_adj, df$inactivity_adj), 2)
+r_ob_bp = round(cor(df$obesity_adj, df$high_bp_adj), 2)
+```
+
+High blood pressure and physical inactivity were the two most strongly linked to diabetes
+(r = `r r_bp` and r = `r r_inactive`, respectively). All together, the six factors explained
+`r round(100 * r2_mod3)`% of the differences between the counties, compared with just
+`r round(100 * r2_mod1)`% for obesity by itself. In the full model, when high blood pressure goes up by 1 point, diabetes goes up by
+`r round(coefs["high_bp_adj"], 2)` points, and when being uninsured goes up by 1 point, diabetes goes
+up by `r round(coefs["uninsured_adj"], 2)`. These were the two biggest effects. Obesity barely
+mattered once the other factors were in the model (p = `r round(p_values["obesity_adj"], 2)`). This is because obesity overlaps heavily with inactivity
+(r = `r r_ob_in`) and blood pressure (r = `r r_ob_bp`), so once those are in the model it adds
+little new information.
+
+```{r residuals, include=FALSE}
+## add predictions and residuals (actual - predicted) for the map in section 6
+df_model = df
+df_model$pred = predict(mod3, df)
+df_model$resid = df_model$diabetes_adj - df_model$pred
+```
+
+# How does Utah compare?
+
+```{r utah-box, fig.height=4.5}
+df %>%
+  mutate(group = case_when(utah == TRUE ~ 'Utah', TRUE ~ 'Rest of US')) %>%
+  ggplot(aes(x = group, y = diabetes_adj, fill = group)) +
+  geom_jitter(aes(alpha = group), width = 0.15, size = 1.2) +
+  geom_boxplot(alpha = 0.6, outlier.shape = NA, width = 0.5) +
+  scale_alpha_manual(values = c('Utah' = 0.9, 'Rest of US' = 0.08)) +
+  scale_fill_manual(values = c('Utah' = 'firebrick', 'Rest of US' = 'grey60')) +
+  labs(title = 'Utah counties have lower age-adjusted diabetes than the rest of the US',
+       x = NULL,
+       y = 'Age-adjusted diabetes (%)') +
+  theme_minimal() +
+  theme(legend.position = 'none')
+```
+
+```{r utah-tests}
+## t-test: Utah vs the rest of the US (no adjusting)
+t_utah = t.test(diabetes_adj ~ utah, data = df)
+
+## Utah coefficient after adjusting for the six risk factors (mod4)
+utah_coef = parameters(mod4) %>%
+  as.data.frame() %>%
+  filter(Parameter == 'utahTRUE')
+```
+
+- **Unadjusted comparison (Welch t-test):** Utah counties average
+  `r round(t_utah$estimate[2], 2)`% as compared to `r round(t_utah$estimate[1], 2)`% for the rest of
+  the US (p `r format.pval(t_utah$p.value, digits = 2, eps = 0.001)`), so this isn't a fluke.
+- **After accounting for the six risk factors:** the Utah coefficient is
+  `r round(utah_coef$Coefficient, 2)` points
+  (95% CI `r round(utah_coef$CI_low, 2)` to `r round(utah_coef$CI_high, 2)`,
+  p `r format.pval(utah_coef$p, digits = 2, eps = 0.001)`). This asks: if a Utah county and a
+  non-Utah county had the same six risk factors, would Utah still be lower? The answer is no. Utah
+  would actually be about `r round(utah_coef$Coefficient, 1)` points higher.
+
+```{r section5-numbers, include=FALSE}
+ut_inactive = round(mean(df_utah$inactivity_adj), 1)
+us_inactive = round(mean(df$inactivity_adj[df$utah == FALSE]), 1)
+ut_smoking = round(mean(df_utah$smoking_adj), 1)
+us_smoking = round(mean(df$smoking_adj[df$utah == FALSE]), 1)
+
+ut_pred = predict(mod3, df_utah)
+n_above = sum(df_utah$diabetes_adj > ut_pred)
+```
+
+Comparing Utah counties to the rest of the US, Utah has much lower risk factors, like physical
+inactivity (`r ut_inactive`% vs `r us_inactive`%) and smoking (`r ut_smoking`% vs `r us_smoking`%).
+Looking at just these factors, the model predicts that Utah should average
+`r round(mean(ut_pred), 1)`% diabetes, but the actual average is
+`r round(mean(df_utah$diabetes_adj), 1)`%. For this model, `r n_above` of `r nrow(df_utah)` Utah
+counties came in above their prediction. So Utah's lower rates come from healthier risk factors, and
+the leftover difference could come from other factors that weren't included, like diet, genetics,
+and many other things.
+
+```{r utah-table}
+df_utah %>%
+  mutate(predicted = predict(mod3, df_utah),
+         residual = round(diabetes_adj - predicted, 2),
+         predicted = round(predicted, 1)) %>%
+  arrange(desc(residual)) %>%
+  select(county, adult_pop, diabetes_crude, diabetes_adj, predicted, residual) %>%
+  knitr::kable(col.names = c('County', 'Adults', 'Crude %', 'Age-adj %', 'Predicted %', 'Residual'),
+               format.args = list(big.mark = ','),
+               caption = 'Utah counties, most higher-than-predicted first')
+```
+
+# Where the model misses
+
+```{r resid-map, fig.height=5.5, fig.width=9}
+df_model %>%
+  filter(!state %in% c('AK', 'HI')) %>%
+  # cap residuals at +/- 2 so a few big ones don't wash out the colors
+  mutate(resid_capped = case_when(resid > 2 ~ 2,
+                                  resid < -2 ~ -2,
+                                  TRUE ~ resid)) %>%
+  ggplot(aes(x = lon, y = lat, color = resid_capped)) +
+  geom_point(size = 1) +
+  scale_color_gradient2(low = 'steelblue', mid = 'grey90', high = 'firebrick', midpoint = 0) +
+  labs(title = 'Counties with more diabetes than their risk factors predict',
+       subtitle = 'Red = higher than predicted (capped at ±2 points). Gaps are KY and PA (no data).',
+       x = NULL,
+       y = NULL,
+       color = 'Actual -\npredicted\n(pts)') +
+  theme_minimal() +
+  theme(axis.text = element_blank(),
+        panel.grid = element_blank())
+```
+
+```{r section6-numbers, include=FALSE}
+## five counties the model misses the most
+top5 = df_model %>%
+  arrange(desc(resid)) %>%
+  head(5) %>%
+  mutate(label = paste0(county, ', ', state, ' (+', round(resid, 1), ')'))
+
+top5_text = paste(top5$label, collapse = '; ')
+
+## average residual by state
+df_state = df_model %>%
+  group_by(state) %>%
+  summarise(mean_resid = mean(resid))
+
+ar_resid = round(df_state$mean_resid[df_state$state == 'AR'], 2)
+ca_resid = round(df_state$mean_resid[df_state$state == 'CA'], 2)
+```
+
+On the map, the red areas are counties with more diabetes than the model predicted. The biggest
+clusters are in the Dakotas and the Four Corners area around New Mexico and Arizona. The five
+counties the model missed the most are `r top5_text`. All five are home to tribal nations. Native
+American communities have some of the highest diabetes rates in the US because of things like
+genetics, diet, poverty and access to care, and none of those are in my model. Some whole states also
+lean one way, like Arkansas (`r ar_resid` points) and California (`r ca_resid`), which tells me there
+are state-level differences the model doesn't pick up. If I kept working on this, I would add Census
+data on race, ethnicity and income.
+
+# Conclusions
+
+Overall, the six county risk factors explain about `r round(100 * r2_mod3)`% of the differences in
+age-adjusted diabetes. High blood pressure and being uninsured had the strongest effects. I thought
+that obesity was going to be one of the biggest factors, but it doesn't add much once blood pressure
+and inactivity are in the model. Utah counties do have lower diabetes than the rest of the US
+(`r round(t_utah$estimate[2], 1)`% vs `r round(t_utah$estimate[1], 1)`%), but that's because of their
+healthier risk factors. After adjusting for those, Utah counties are actually about
+`r round(utah_coef$Coefficient, 1)` points higher than expected. It was interesting to learn how the
+different factors played a part, even though it was different than what I had previously thought.
