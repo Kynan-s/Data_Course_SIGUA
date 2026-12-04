@@ -1,0 +1,138 @@
+---
+title: "Skills Test 3"
+author: "Kynan Sigua"
+output:
+  html_document:
+    toc: true
+    theme: flatly
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, message = FALSE, warning = FALSE, fig.align = 'center')
+```
+
+```{r libraries}
+## load packages
+library(tidyverse)
+library(broom)   # for tidy()
+```
+
+# Task 1: Clean the faculty salary data and re-create Fig 1
+
+```{r salary-load, collapse=TRUE}
+## read the data using a relative path
+df_raw = read.csv('FacultySalaries_1995.csv')
+
+## examine the data (col names)
+names(df_raw)
+```
+
+The salary for each rank (Full, Assoc, Assist) is in its own column, so the data is "wide."
+To make it tidy, I need one column for **Rank** and one column for **Salary**.
+
+```{r salary-tidy}
+df_salary = df_raw %>%
+  select(UnivName, State, Tier,
+         AvgFullProfSalary, AvgAssocProfSalary, AvgAssistProfSalary) %>%
+  # stack the three salary columns into Rank + Salary
+  pivot_longer(cols = c(AvgFullProfSalary, AvgAssocProfSalary, AvgAssistProfSalary),
+               names_to = 'Rank',
+               values_to = 'Salary') %>%
+  # rename the ranks to match the figure
+  mutate(Rank = case_when(Rank == 'AvgFullProfSalary' ~ 'Full',
+                          Rank == 'AvgAssocProfSalary' ~ 'Assoc',
+                          Rank == 'AvgAssistProfSalary' ~ 'Assist')) %>%
+  # remove missing salaries and the one 'VIIB' school (not in the figure)
+  drop_na(Salary) %>%
+  filter(Tier != 'VIIB')
+
+head(df_salary)
+```
+
+```{r fig1, fig.width=5, fig.height=5}
+df_salary %>%
+  ggplot(aes(x = Rank, y = Salary, fill = Rank)) +
+  geom_boxplot() +
+  facet_wrap(~ Tier) +
+  theme_minimal() +
+  theme(axis.text.x = element_text(angle = 60, hjust = 1))
+```
+
+# Task 2: ANOVA model
+
+The model tests whether **State**, **Tier**, and **Rank** affect **Salary**, with no interactions
+(so `+` between the predictors, not `*`).
+
+```{r anova}
+aov1 = aov(formula = Salary ~ State + Tier + Rank,
+           data = df_salary)
+summary(aov1)
+```
+
+# Task 3: Load and tidy the Juniper oils data
+
+```{r oils-load, collapse=TRUE}
+## read the data using a relative path
+## check.names = FALSE keeps names like 'alpha-pinene' (otherwise R changes them to 'alpha.pinene')
+df_oils_raw = read.csv('Juniper_Oils.csv', check.names = FALSE)
+
+## examine the data (col names)
+names(df_oils_raw)
+```
+
+Each chemical is its own column, so this data is also wide. I only need the chemicals and
+**YearsSinceBurn**, with one column for **ChemicalID** and one for **Concentration**.
+
+```{r oils-tidy}
+## list of chemical compounds (given in the exam)
+chems = c("alpha-pinene","para-cymene","alpha-terpineol","cedr-9-ene","alpha-cedrene","beta-cedrene",
+          "cis-thujopsene","alpha-himachalene","beta-chamigrene","cuparene","compound 1",
+          "alpha-chamigrene","widdrol","cedrol","beta-acorenol","alpha-acorenol","gamma-eudesmol",
+          "beta-eudesmol","alpha-eudesmol","cedr-8-en-13-ol","cedr-8-en-15-ol","compound 2",
+          "thujopsenal")
+
+df_oils = df_oils_raw %>%
+  select(YearsSinceBurn, all_of(chems)) %>%
+  pivot_longer(cols = all_of(chems),
+               names_to = 'ChemicalID',
+               values_to = 'Concentration')
+
+head(df_oils)
+```
+
+# Task 4: Graph of concentration over time
+
+```{r fig2, fig.width=10, fig.height=6}
+df_oils %>%
+  ggplot(aes(x = YearsSinceBurn, y = Concentration)) +
+  geom_smooth() +
+  facet_wrap(~ ChemicalID, scales = 'free_y') +
+  theme_minimal()
+```
+
+# Task 5: Which chemicals are significantly affected by YearsSinceBurn?
+
+The `*` gives each chemical its own slope over time (an interaction between ChemicalID and
+YearsSinceBurn).
+
+```{r glm}
+glm1 = glm(formula = Concentration ~ ChemicalID * YearsSinceBurn,
+           data = df_oils)
+
+## tidy() turns the model output into a data frame
+## keep only significant terms (p < 0.05) and clean up the term names
+tidy(glm1) %>%
+  filter(p.value < 0.05,
+         term != '(Intercept)') %>%
+  mutate(term = str_remove(term, 'ChemicalID'))
+```
+
+# Conclusion
+
+Cis-thujopsene was the only chemical that was significantly affected by years since the tree was
+burned, with a p-value of 0.019. It was interesting because it actually increased about 0.33 per year
+(compared to the baseline chemical). The other significant results were alpha-cedrene,
+cedr-8-en-13-ol, cedrol, widdrol, and cis-thujopsene by itself. Those chemicals had higher
+concentrations overall, but their amounts didn't change over time. So in the end, this didn't support
+the hypothesis that the chemicals would break down after the fire. You also have to keep in mind that
+the dataset was small, with only 34 trees, so more data would give better insights.
