@@ -1,0 +1,192 @@
+---
+title: "What predicts getting into grad school?"
+author: "Kynan Sigua · BIOL 3100 · Assignment 9"
+output:
+  html_document:
+    toc: true
+    toc_float: true
+    number_sections: true
+    theme: flatly
+    code_folding: hide
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, message = FALSE, warning = FALSE, fig.align = 'center')
+
+library(tidyverse)
+library(easystats)
+```
+
+```{r load-data}
+## read the data using a relative path (the csv is in this Assignment_9 folder)
+df = read.csv('GradSchool_Admissions.csv')
+
+## rank is a category (1 = top-tier school), not a number, so make it a factor
+## make a yes/no label for admit to use in the graphs
+df = df %>%
+  mutate(rank = factor(rank),
+         admitted = case_when(admit == 1 ~ 'Admitted', TRUE ~ 'Not admitted'))
+```
+
+# The question
+
+**Which matters most for getting into grad school: GRE score, GPA, or the rank of your undergrad
+school?**
+
+This dataset has `r nrow(df)` students, and only `r round(100 * mean(df$admit))`% of
+them were admitted.
+
+# The data
+
+```{r data-check, collapse=TRUE}
+## examine the data (rows, cols, col names, missing values)
+df %>%
+  select(admit, gre, gpa, rank) %>%
+  glimpse()
+
+sum(is.na(df))
+```
+
+The `admit` column is binary data, in 1's and 0's: 1 if they got in and 0 if they didn't. The
+predictors are their **GRE** score, their **GPA**, and the **rank** of their undergrad school
+(1 = top tier, 4 = lowest). There weren't any missing values. I treated rank as a category instead of a number, since
+the schools are groups, not amounts.
+
+# Exploring the data
+
+```{r explore-numbers, include=FALSE}
+## numbers used in the text below
+rate_by_rank = df %>%
+  group_by(rank) %>%
+  summarise(rate = round(100 * mean(admit)))
+
+gpa_yes = round(mean(df$gpa[df$admit == 1]), 2)
+gpa_no = round(mean(df$gpa[df$admit == 0]), 2)
+gre_yes = round(mean(df$gre[df$admit == 1]))
+gre_no = round(mean(df$gre[df$admit == 0]))
+```
+
+```{r gpa-gre-plots, fig.height=4}
+## GPA for admitted vs not admitted
+df %>%
+  ggplot(aes(x = admitted, y = gpa, fill = admitted)) +
+  geom_boxplot(alpha = 0.6) +
+  labs(title = 'Admitted students had slightly higher GPAs', x = NULL, y = 'GPA') +
+  theme_minimal() +
+  theme(legend.position = 'none')
+
+## GRE for admitted vs not admitted
+df %>%
+  ggplot(aes(x = admitted, y = gre, fill = admitted)) +
+  geom_boxplot(alpha = 0.6) +
+  labs(title = 'Admitted students had slightly higher GRE scores', x = NULL, y = 'GRE score') +
+  theme_minimal() +
+  theme(legend.position = 'none')
+```
+
+Students that were admitted averaged a GPA of `r gpa_yes` vs `r gpa_no` for students that weren't
+admitted. They also averaged a `r gre_yes` GRE vs `r gre_no`. The boxes do overlap a lot, so GPA and
+GRE don't decide who gets in by themselves.
+
+```{r rank-plot, fig.height=4}
+## admission rate by school rank
+df %>%
+  group_by(rank) %>%
+  summarise(admit_rate = mean(admit)) %>%
+  ggplot(aes(x = rank, y = admit_rate)) +
+  geom_col(fill = 'steelblue') +
+  labs(title = 'Students from top-tier schools were admitted far more often',
+       x = 'School rank (1 = top tier)',
+       y = 'Proportion admitted') +
+  theme_minimal()
+```
+
+School rank showed the biggest difference. `r rate_by_rank$rate[1]`% of students from rank 1 schools
+got admitted, while only `r rate_by_rank$rate[4]`% from rank 4 schools did.
+
+# Building and comparing models
+
+Being admitted is only 0 or 1 in the data, so a normal linear model doesn't work. So I used a
+**logistic regression** instead: `glm()` with `family = 'binomial'`. This predicts the *chance* of
+being admitted, which always stays between 0% and 100%. I started the model simply and added one
+predictor at a time. Then I used stepwise AIC to trim the most complex model.
+
+```{r models}
+mod1 = glm(admit ~ gpa, data = df, family = 'binomial')
+mod2 = glm(admit ~ gpa + gre, data = df, family = 'binomial')
+mod3 = glm(admit ~ gpa + gre + rank, data = df, family = 'binomial')
+mod4 = glm(admit ~ gpa * gre * rank, data = df, family = 'binomial')   # all interactions
+
+## let stepwise AIC trim the most complex model
+step = MASS::stepAIC(mod4, trace = 0)
+mod5 = glm(step$formula, data = df, family = 'binomial')
+step$formula
+
+## compare the models (easystats)
+compare_performance(mod1, mod2, mod3, mod4, mod5, rank = TRUE)
+```
+
+**How to read this:** the table is sorted best to worst by `Performance-Score`. **Tjur's R2** is like
+R² for yes/no outcomes. **AIC and BIC weights** show how much support each model gets (higher is
+better).
+
+Models 1 and 2 (GPA and GRE only) did much worse than the models that included school rank, so having
+school rank in the model added a lot.
+Model 5 (from stepwise AIC) scored a little higher than model 3, but it only adds one extra piece
+(a GPA × GRE interaction), and BIC, which penalizes extra pieces, preferred model 3. So I chose
+**model 3** (GPA + GRE + rank), because it's almost as good and simpler to explain.
+
+# The chosen model
+
+```{r best-model}
+summary(mod3)
+```
+
+```{r example-student}
+## predicted chance of admission for an average student (average GPA and GRE) at each school rank
+avg_student = data.frame(gpa = mean(df$gpa),
+                         gre = mean(df$gre),
+                         rank = factor(1:4))
+
+avg_student$chance = round(100 * predict(mod3, avg_student, type = 'response'))
+
+avg_student %>%
+  mutate(gpa = round(gpa, 2), gre = round(gre)) %>%
+  knitr::kable(col.names = c('GPA', 'GRE', 'School rank', 'Chance of admission (%)'),
+               caption = 'Same average student, different undergrad school')
+```
+
+All three predictors were significant because their p-values were less than 0.05. Higher GPA and
+GRE both raise the chance of getting admitted. But on the other side, coming from a lower-ranked
+school lowers your chances. So an average student (GPA of `r round(mean(df$gpa), 2)` and GRE of
+`r round(mean(df$gre))`) from a rank 1 school would have a `r avg_student$chance[1]`% chance, but
+from a rank 4 school only a `r avg_student$chance[4]`% chance.
+
+# Predictions
+
+```{r predictions, fig.height=4.5}
+## predicted probability of admission for every student (type = 'response' gives a probability)
+df$pred = predict(mod3, df, type = 'response')
+
+df %>%
+  ggplot(aes(x = gpa, y = pred, color = rank)) +
+  geom_point(alpha = 0.6) +
+  geom_smooth(se = FALSE) +
+  labs(title = 'Predicted chance of admission by GPA and school rank',
+       x = 'GPA',
+       y = 'Predicted probability of admission',
+       color = 'School rank') +
+  theme_minimal()
+```
+
+Each line is a school rank. The chance of getting in goes up with GPA for every rank, but the rank 1
+line sits well above the others the whole way across.
+
+# Conclusions
+
+In the end, GPA, GRE, and school rank all matter in getting admitted, but school rank made the biggest
+difference in this data. Logistic regression was the best tool to use because admission is either a
+yes or a no. The model only explained a small part of who gets in (Tjur's R2 of about
+`r round(r2_tjur(mod3), 2)`), which makes sense because real applications also look at letters,
+essays, research, and interviews. The data only covered `r nrow(df)` students, making it a smaller
+dataset, and it doesn't account for programs or years.
